@@ -1,0 +1,11 @@
+numpy
+scipy
+pypinyin
+jieba
+cn2an
+unidecode
+inflect
+eng_to_ipa
+jamo
+ko_pron
+pyopenjtalk

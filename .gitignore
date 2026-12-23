@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.pid
+*.lock
+*.wav
+gui_settings.json
+models/**/*.pth
+*.zip
+*.7z
