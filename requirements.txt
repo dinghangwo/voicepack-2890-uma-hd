@@ -1,5 +1,6 @@
 numpy
 scipy
+pillow
 pypinyin
 jieba
 cn2an

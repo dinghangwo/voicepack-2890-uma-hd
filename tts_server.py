@@ -408,6 +408,7 @@ class Vits2890Engine:
             and tagged.endswith("[JA]")
             and "[ZH]" not in tagged
             and "[EN]" not in tagged
+            and "[KO]" not in tagged
         )
 
         with self.lock:
