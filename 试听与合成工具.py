@@ -22,6 +22,8 @@ ASSETS_DIR = BASE_DIR / "assets"
 THEMES_DIR = ASSETS_DIR / "themes"
 SERVER_URL = "http://127.0.0.1:23456"
 CONFIG_PATH = BASE_DIR / "models" / "voistock_2890" / "config.json"
+BV2_ZH_CONFIG_PATH = BASE_DIR / "models" / "bv2_mihoyo_zh" / "config.json"
+BV2_SID_OFFSET = 10000
 SERVER_PY = BASE_DIR / "tts_server.py"
 SETTINGS_FILE = BASE_DIR / "gui_settings.json"
 TMP_WAV = BASE_DIR / "_preview_tmp.wav"
@@ -112,8 +114,13 @@ ALIASES = {
     "南小鸟": "南ことり",
 }
 
-CURATED_IDS = [1073, 1087, 1057, 1058, 1096, 1099, 1886, 590, 748, 807, 1606, 1842, 1897, 1798, 602, 1311]
-GENSHIN_ZH_IDS = [1842, 1897, 1798, 1892, 1912, 1861, 1838, 1806]
+CURATED_IDS = [10013, 10230, 10001, 10035, 10023, 10000, 10209, 10252, 10232, 10007, 1073, 1087, 1057, 1058, 1096, 1099, 1886, 590, 748, 807, 1606, 602, 1311]
+BV2_CURATED_IDS = [
+    10013, 10230, 10001, 10035, 10023, 10000, 10057, 10026, 10209, 10252,
+    10232, 10046, 10031, 10011, 10012, 10021, 10223, 10239, 10228, 10042,
+    10045, 10007, 10009, 10003, 10030, 10056, 10032, 10101, 10217, 10212,
+    10233, 10257, 10243, 10242, 10224, 10253, 10222,
+]
 
 SAMPLE_PRESETS = {
     "ja": (
@@ -121,8 +128,8 @@ SAMPLE_PRESETS = {
         "中文字幕：你好呀，我是哈基米！这个声音怎么样？今后也请多多关照哦！",
     ),
     "zh": (
-        "你好呀，我是哈基米，用这个声音陪你聊天怎么样？",
-        "提示：中文直读推荐点上方「原神中配」标签，如 1842 莫娜、1897 胡桃、1798 可莉、1892 神里绫华、1912 钟离",
+        "你好呀！我是哈基米，换上44K超清中文声源之后，声音是不是超级清晰好听呀？",
+        "提示：带 [44K超清中文] 的 292 位原神/星铁角色均为 44.1kHz 录音棚级超清中配！",
     ),
     "en": (
         "Hello! I am Hakimi, your voice assistant. How do you like this voice?",
@@ -214,6 +221,17 @@ def load_speakers() -> list[str]:
     return [str(s) for s in data.get("speakers", [])]
 
 
+def load_bv2_zh_speakers() -> dict[int, str]:
+    if not BV2_ZH_CONFIG_PATH.exists():
+        return {}
+    try:
+        data = json.loads(BV2_ZH_CONFIG_PATH.read_text(encoding="utf-8"))
+        spk2id = data.get("data", {}).get("spk2id", {})
+        return {BV2_SID_OFFSET + int(lid): str(name).replace("_ZH", "") for name, lid in spk2id.items()}
+    except Exception:
+        return {}
+
+
 def server_health() -> dict | None:
     try:
         with LOCAL_OPENER.open(f"{SERVER_URL}/health", timeout=1.0) as r:
@@ -263,18 +281,19 @@ def translate_zh_to_lang(text: str, target_lang: str, ds_key: str) -> str | None
 class VoicePackApp:
     def __init__(self) -> None:
         self.speakers = load_speakers()
+        self.bv2_speakers = load_bv2_zh_speakers()
         self.shown_items: list[tuple[int, str]] = []
         self.server_proc: subprocess.Popen | None = None
         self.settings = self._load_settings()
         self.theme_key = str(self.settings.get("ui_theme", "starlight") or "starlight")
         if self.theme_key not in THEMES:
             self.theme_key = "starlight"
-        self.active_filter = "curated"
+        self.active_filter = "bv2_zh" if self.bv2_speakers else "curated"
         self._banner_photo = None
         self._themed_widgets: list[tuple[tk.Widget, str]] = []
 
         self.root = tk.Tk()
-        self.root.title("✦ 2890人动画角色语音包 + 赛马娘高清版 · 星夜四语种工作台")
+        self.root.title("✦ 3182人动漫语音包 · 44K超清中文 + 赛马娘高清 · 星夜四语种工作台")
         self.W = 740
         self.H = 748
         self.root.geometry(f"{self.W}x{self.H}")
@@ -319,7 +338,7 @@ class VoicePackApp:
         self._hero_title_item = self.hero_canvas.create_text(
             52,
             25,
-            text="✦ 2890人动画语音包 · 赛马娘高清四语版",
+            text="✦ 44K超清中文 + 2890动漫角色 · 星夜四语版",
             fill="#F8FAFC",
             font=("Microsoft YaHei UI", 9, "bold"),
             anchor="w",
@@ -390,7 +409,12 @@ class VoicePackApp:
         chip_row = self._reg(tk.Frame(self.card1), "card")
         chip_row.pack(fill="x", pady=(0, 6))
         self.filter_btns: dict[str, tk.Button] = {}
-        for fkey, flbl in [("curated", "⭐ 热门精选"), ("uma", "🐎 赛马娘 HD (61)"), ("genshin_zh", "✨ 原神中配"), ("all", "📚 全部 2890")]:
+        for fkey, flbl in [
+            ("bv2_zh", f"✨ 44K超清中文 ({len(self.bv2_speakers)})"),
+            ("curated", "⭐ 热门精选"),
+            ("uma", "🐎 赛马娘 HD (61)"),
+            ("all", "📚 全部 2890"),
+        ]:
             b = tk.Button(
                 chip_row,
                 text=flbl,
@@ -404,7 +428,7 @@ class VoicePackApp:
             b.pack(side="left", padx=(0, 6))
             self.filter_btns[fkey] = b
         self._reg(
-            tk.Label(chip_row, text="支持中文别名 / 日文名 / 编号 0~2889，双击即可试听", font=("Microsoft YaHei UI", 8)),
+            tk.Label(chip_row, text="双击角色直接试听", font=("Microsoft YaHei UI", 8)),
             "card_muted",
         ).pack(side="right")
 
@@ -435,8 +459,8 @@ class VoicePackApp:
         lang_row.pack(fill="x", pady=(0, 7))
         self._reg(tk.Label(lang_row, text="示例台词:", font=("Microsoft YaHei UI", 8, "bold")), "card_accent").pack(side="left")
         self.lang_btns: dict[str, tk.Button] = {}
-        self._active_preset = "ja"
-        for code, lbl in [("ja", "日配 (JA)"), ("zh", "中文 (ZH)"), ("en", "英配 (EN)"), ("ko", "韩配 (KO)")]:
+        self._active_preset = "zh" if self.bv2_speakers else "ja"
+        for code, lbl in [("zh", "中文 (ZH)"), ("ja", "日配 (JA)"), ("en", "英配 (EN)"), ("ko", "韩配 (KO)")]:
             b = tk.Button(
                 lang_row,
                 text=lbl,
@@ -530,9 +554,9 @@ class VoicePackApp:
             "text",
         )
         self.text_box.pack(fill="x", pady=(0, 5))
-        self.text_box.insert("1.0", SAMPLE_PRESETS["ja"][0])
+        self.text_box.insert("1.0", SAMPLE_PRESETS[self._active_preset][0])
 
-        self.sub_lbl = self._reg(tk.Label(self.card2, text=SAMPLE_PRESETS["ja"][1], font=("Microsoft YaHei UI", 8), anchor="w"), "card_cyan")
+        self.sub_lbl = self._reg(tk.Label(self.card2, text=SAMPLE_PRESETS[self._active_preset][1], font=("Microsoft YaHei UI", 8), anchor="w"), "card_cyan")
         self.sub_lbl.pack(fill="x", pady=(0, 8))
 
         btn_row = self._reg(tk.Frame(self.card2), "card")
@@ -714,6 +738,10 @@ class VoicePackApp:
         self.active_filter = fkey
         self._refresh_chip_styles()
         self._refresh_list()
+        if fkey == "bv2_zh":
+            self._set_preset("zh")
+        elif fkey == "uma":
+            self._set_preset("ja")
 
     def _current_out_lang(self) -> str:
         lbl = self.out_lang_var.get()
@@ -737,19 +765,41 @@ class VoicePackApp:
     def _refresh_list(self) -> None:
         q = self.search_var.get().strip()
         if not q:
-            if self.active_filter == "uma":
+            if self.active_filter == "bv2_zh":
+                # Show curated 44K stars first, followed by all remaining 292 characters
+                seen_bv2: set[int] = set()
+                items: list[tuple[int, str]] = []
+                for sid in BV2_CURATED_IDS:
+                    if sid in self.bv2_speakers:
+                        items.append((sid, self.bv2_speakers[sid]))
+                        seen_bv2.add(sid)
+                for sid in sorted(self.bv2_speakers.keys()):
+                    if sid not in seen_bv2:
+                        items.append((sid, self.bv2_speakers[sid]))
+            elif self.active_filter == "uma":
                 items = [(i, self.speakers[i]) for i in range(1040, min(1101, len(self.speakers)))]
-            elif self.active_filter == "genshin_zh":
-                items = [(i, self.speakers[i]) for i in GENSHIN_ZH_IDS if 0 <= i < len(self.speakers)]
             elif self.active_filter == "all":
                 items = [(i, s) for i, s in enumerate(self.speakers[:400])]
             else:
-                items = [(i, self.speakers[i]) for i in CURATED_IDS if 0 <= i < len(self.speakers)]
+                items = []
+                for sid in CURATED_IDS:
+                    if sid >= BV2_SID_OFFSET and sid in self.bv2_speakers:
+                        items.append((sid, self.bv2_speakers[sid]))
+                    elif 0 <= sid < len(self.speakers):
+                        items.append((sid, self.speakers[sid]))
         elif q.isdigit():
             sid = int(q)
-            items = [(sid, self.speakers[sid])] if 0 <= sid < len(self.speakers) else []
+            if sid in self.bv2_speakers:
+                items = [(sid, self.bv2_speakers[sid])]
+            else:
+                items = [(sid, self.speakers[sid])] if 0 <= sid < len(self.speakers) else []
         else:
             ql = q.lower()
+            bv2_hits = [
+                (sid, name)
+                for sid, name in sorted(self.bv2_speakers.items())
+                if ql in name.lower() or ql in ("44k", "超清", "高清", "中文", "中配", "星铁", "星穹铁道")
+            ]
             terms = [ql]
             if q in ALIASES:
                 terms.append(ALIASES[q].lower())
@@ -758,21 +808,33 @@ class VoicePackApp:
             for k, v in ALIASES.items():
                 if len(k) >= 2 and k in ql and v.lower() not in terms:
                     terms.append(v.lower())
-            items = [(i, s) for i, s in enumerate(self.speakers) if any(t in s.lower() for t in terms)][:250]
+            v2890_hits = [(i, s) for i, s in enumerate(self.speakers) if any(t in s.lower() for t in terms)]
+            items = (bv2_hits + v2890_hits)[:260]
         self.shown_items = items
         self.listbox.delete(0, tk.END)
         for sid, name in items:
-            hd_tag = " [HD高清]" if 1040 <= sid <= 1100 else ""
-            self.listbox.insert(tk.END, f" [{sid:04d}]{hd_tag}  {name}")
+            if sid >= BV2_SID_OFFSET:
+                tag = " [✨44K超清中文]"
+            elif 1040 <= sid <= 1100:
+                tag = " [🐎赛马娘HD]"
+            else:
+                tag = ""
+            self.listbox.insert(tk.END, f" [{sid:05d}]{tag}  {name}" if sid >= BV2_SID_OFFSET else f" [{sid:04d}]{tag}  {name}")
         if items:
             self.listbox.selection_set(0)
         self.count_lbl.configure(text=f"共 {len(items)} 项" if q else f"显示 {len(items)} 项")
 
     def _ensure_server_bg(self) -> None:
+        def _fmt_ready(info_d: dict) -> str:
+            dev = str(info_d.get("device", "cpu")).upper()
+            if info_d.get("bv2_zh_ready"):
+                return f"⚡ 就绪 ({dev} · 44K中文✓)"
+            return f"⚡ 就绪 ({dev} · 2890+马娘HD)"
+
         info = server_health()
         if info and info.get("ready"):
-            dev = info.get("device", "cpu").upper()
-            self.root.after(0, lambda d=dev: self.srv_lbl.configure(text=f"⚡ 引擎就绪 ({d})", fg="#4ADE80"))
+            msg = _fmt_ready(info)
+            self.root.after(0, lambda m=msg: self.srv_lbl.configure(text=m, fg="#4ADE80"))
             return
         py = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
         if not py.exists():
@@ -792,8 +854,8 @@ class VoicePackApp:
         for _ in range(90):
             info = server_health()
             if info and info.get("ready"):
-                dev = info.get("device", "cpu").upper()
-                self.root.after(0, lambda d=dev: self.srv_lbl.configure(text=f"⚡ 引擎就绪 ({d})", fg="#4ADE80"))
+                msg = _fmt_ready(info)
+                self.root.after(0, lambda m=msg: self.srv_lbl.configure(text=m, fg="#4ADE80"))
                 return
             time.sleep(0.5)
         self.root.after(0, lambda: self.srv_lbl.configure(text="❌ 引擎加载超时，请看日志", fg="#FDA4AF"))

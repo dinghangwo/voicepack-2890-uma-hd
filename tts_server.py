@@ -48,6 +48,22 @@ import utils  # noqa: E402
 from models import SynthesizerTrn  # noqa: E402
 from text import text_to_sequence  # noqa: E402
 
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+try:
+    from bv2_zh_engine import (
+        BV2_SID_OFFSET,
+        Bv2MiHoYoZhEngine,
+        build_voistock_to_bv2_map,
+        is_bv2_available,
+    )
+except Exception:
+    BV2_SID_OFFSET = 10000
+    Bv2MiHoYoZhEngine = None
+    build_voistock_to_bv2_map = None
+    is_bv2_available = lambda: False
+
 # Helpful Simplified Chinese -> Japanese/Original search aliases for popular anime/game characters & VAs
 SEARCH_ALIASES = {
     "雷姆": "レム",
@@ -329,6 +345,22 @@ class Vits2890Engine:
                 self.uma_hps = None
                 self.uma_net_g = None
 
+        # Optional dedicated 44.1 kHz Studio-HD Chinese Bert-VITS2 v2.4 model (MiHoYo 292 pure-ZH all-stars!)
+        self.bv2_engine = None
+        self.voistock_to_bv2: dict[int, int] = {}
+        self.bv2_to_voistock: dict[int, int] = {}
+        if Bv2MiHoYoZhEngine is not None and is_bv2_available():
+            try:
+                self.bv2_engine = Bv2MiHoYoZhEngine(log_fn=log)
+                if build_voistock_to_bv2_map is not None:
+                    self.voistock_to_bv2 = build_voistock_to_bv2_map(self.speakers)
+                    for vsid, blid in self.voistock_to_bv2.items():
+                        self.bv2_to_voistock.setdefault(blid, vsid)
+                    log(f"Auto-mapped {len(self.voistock_to_bv2)} Voistock Genshin speakers -> 44.1kHz BV2-ZH HD!")
+            except Exception as e:
+                log(f"BV2-ZH load warning: {e}")
+                self.bv2_engine = None
+
         # Warm up once so first real request is instantaneous
         try:
             self.synthesize("こんにちは", speaker_id=1073, sample_rate=24000, lang="ja")
@@ -340,14 +372,29 @@ class Vits2890Engine:
         q = (query or "").strip()
         limit = max(1, min(300, int(limit)))
         if not q:
-            items = [{"id": sid, "name": self.speakers[sid], "alias": label} for sid, label in CURATED_SPEAKERS if 0 <= sid < self.n_speakers]
+            items = []
+            if self.bv2_engine is not None:
+                items.extend(self.bv2_engine.get_curated_list())
+            items.extend(
+                {"id": sid, "name": self.speakers[sid], "alias": label}
+                for sid, label in CURATED_SPEAKERS
+                if 0 <= sid < self.n_speakers
+            )
             return items[:limit]
 
-        # Numeric ID exact / prefix match
+        # Numeric ID exact match (supports 0..2889 and 10000..10291 BV2-ZH)
         if q.isdigit():
             sid = int(q)
+            if self.bv2_engine is not None and BV2_SID_OFFSET <= sid < BV2_SID_OFFSET + self.bv2_engine.n_speakers:
+                lid = sid - BV2_SID_OFFSET
+                raw_n = self.bv2_engine.id2spk.get(lid, f"BV2#{lid}").replace("_ZH", "")
+                return [{"id": sid, "name": f"{raw_n} · 44K超清中文", "hd_zh": True}]
             if 0 <= sid < self.n_speakers:
                 return [{"id": sid, "name": self.speakers[sid]}]
+
+        results: list[dict] = []
+        if self.bv2_engine is not None:
+            results.extend(self.bv2_engine.search_speakers(q, limit=min(60, limit)))
 
         q_low = q.lower()
         terms = [q_low]
@@ -360,7 +407,6 @@ class Vits2890Engine:
             if len(k) >= 2 and k in q_low and v.lower() not in terms:
                 terms.append(v.lower())
 
-        results: list[dict] = []
         seen: set[int] = set()
         for sid, name in enumerate(self.speakers):
             nl = name.lower()
@@ -370,7 +416,7 @@ class Vits2890Engine:
                     results.append({"id": sid, "name": name})
                     if len(results) >= limit:
                         break
-        return results
+        return results[:limit]
 
     def _get_text(self, text: str, hps=None) -> torch.LongTensor:
         h = hps or self.hps
@@ -390,7 +436,41 @@ class Vits2890Engine:
         lang: str = "auto",
     ) -> tuple[bytes, str, float]:
         t0 = time.time()
-        sid_int = max(0, min(self.n_speakers - 1, int(speaker_id)))
+        raw_sid = int(speaker_id)
+        lang_l = (lang or "auto").strip().lower()
+        has_zh = bool(re.search(r"[\u4e00-\u9fff]", text or ""))
+        has_ja_kana = bool(re.search(r"[\u3040-\u30ff\u31f0-\u31ff]", text or ""))
+        has_ko = bool(re.search(r"[\uac00-\ud7af]", text or ""))
+        is_zh_request = (lang_l == "zh") or (lang_l == "auto" and has_zh and not has_ja_kana and not has_ko)
+
+        # 1) Direct 44.1 kHz Studio-HD Chinese Bert-VITS2 v2.4 speaker (10000..10291)
+        if self.bv2_engine is not None and raw_sid >= BV2_SID_OFFSET:
+            lid = raw_sid - BV2_SID_OFFSET
+            if is_zh_request:
+                pcm, spk_tag, ms = self.bv2_engine.synthesize(
+                    text=text,
+                    local_sid=lid,
+                    speed=speed,
+                    sample_rate=sample_rate,
+                )
+                if pcm:
+                    return pcm, spk_tag, ms
+            # If user requested JA/EN/KO dubbing while a 44K-ZH speaker is selected, map to Voistock counterpart
+            raw_sid = self.bv2_to_voistock.get(lid, 1073 if lang_l in ("ja", "jp") else DEFAULT_SPEAKER_ID)
+
+        sid_int = max(0, min(self.n_speakers - 1, raw_sid))
+
+        # 2) Auto-upgrade Voistock 2890 Genshin characters speaking Chinese -> 44.1 kHz Studio-HD BV2-ZH!
+        if self.bv2_engine is not None and is_zh_request and sid_int in self.voistock_to_bv2:
+            pcm, spk_tag, ms = self.bv2_engine.synthesize(
+                text=text,
+                local_sid=self.voistock_to_bv2[sid_int],
+                speed=speed,
+                sample_rate=sample_rate,
+            )
+            if pcm:
+                return pcm, spk_tag, ms
+
         spk_name = self.speakers[sid_int]
         tagged = auto_tag_cjke(text, allow_ja=self.allow_ja, lang=lang)
         if not tagged:
@@ -515,6 +595,8 @@ class TTSHandler(BaseHTTPRequestHandler):
                     "ready": ENGINE is not None,
                     "device": str(ENGINE.device) if ENGINE else "loading",
                     "n_speakers": ENGINE.n_speakers if ENGINE else 0,
+                    "bv2_zh_ready": (ENGINE.bv2_engine is not None) if ENGINE else False,
+                    "bv2_n_speakers": (ENGINE.bv2_engine.n_speakers if (ENGINE and ENGINE.bv2_engine) else 0),
                     "default_speaker": DEFAULT_SPEAKER_ID,
                     "allow_ja": ENGINE.allow_ja if ENGINE else False,
                 },
